@@ -1,0 +1,140 @@
+generator client {
+  provider = "prisma-client-js"
+  previewFeatures = ["postgresqlExtensions"]
+}
+
+datasource db {
+  provider = "postgresql"
+  extensions = [vector]
+}
+
+enum UserRole {
+  USER
+  ADMIN
+}
+
+enum OtpType {
+  EMAIL_VERIFICATION
+  PASSWORD_RESET
+}
+
+enum MessageSender {
+  USER
+  AI
+}
+
+enum DocumentStatus {
+  PROCESSING
+  READY
+  FAILED
+}
+
+model User {
+  id            String         @id @default(uuid())
+  firstName     String
+  lastName      String
+  email         String         @unique
+  password      String
+  role          UserRole           @default(USER)
+  isVerified    Boolean        @default(false)
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+  refreshTokens RefreshToken[]
+  otps          Otp[]
+  collections   Collection[]
+
+  @@map("users")
+}
+
+model RefreshToken {
+  id        String   @id @default(uuid())
+  token     String   @unique
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("refresh_tokens")
+}
+
+model Otp {
+  id        String   @id @default(uuid())
+  code      String
+  type      OtpType
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, type, code])
+  @@map("otps")
+}
+
+model Collection {
+  id        String     @id @default(uuid())
+  name      String
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+  userId    String
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  documents Document[]
+
+  @@unique([userId, name])
+  @@map("collections")
+}
+
+model Document {
+  id            String         @id @default(uuid())
+  title         String
+  url           String
+  mimeType          String
+  size          Int
+  status        DocumentStatus @default(PROCESSING)
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
+  collectionId  String
+  collection    Collection     @relation(fields: [collectionId], references: [id], onDelete: Cascade)
+  conversations Conversation[]
+  chunks        Chunk[]
+
+  @@unique([collectionId, title])
+  @@map("documents")
+}
+
+model Chunk {
+  id         String                      @id @default(uuid())
+  content    String
+  language   String                      @default("english")
+  page       Int?
+  index      Int
+  embedding  Unsupported("vector(1536)")
+  createdAt  DateTime                    @default(now())
+  documentId String
+  document   Document                    @relation(fields: [documentId], references: [id], onDelete: Cascade)
+
+  @@index([documentId])
+  @@map("chunks")
+}
+
+model Conversation {
+  id         String    @id @default(uuid())
+  createdAt  DateTime  @default(now())
+  documentId String              
+  document   Document  @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  messages   Message[]
+
+  @@index([documentId])
+  @@map("conversations")
+}
+
+model Message {
+  id             String       @id @default(uuid())
+  text           String
+  sender         MessageSender
+  createdAt      DateTime     @default(now())
+  conversationId String
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+
+  @@index([conversationId])
+  @@map("messages")
+}
