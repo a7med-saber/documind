@@ -1,11 +1,11 @@
 generator client {
-  provider = "prisma-client-js"
+  provider        = "prisma-client-js"
   previewFeatures = ["postgresqlExtensions"]
 }
 
 datasource db {
-  provider = "postgresql"
-  extensions = [vector]
+  provider   = "postgresql"
+  extensions = [vector, pg_search]
 }
 
 enum UserRole {
@@ -13,36 +13,60 @@ enum UserRole {
   ADMIN
 }
 
-enum OtpType {
+enum Plan {
+  FREE
+  PRO
+  MAX
+}
+
+enum Purpose {
   EMAIL_VERIFICATION
   PASSWORD_RESET
 }
 
-enum MessageSender {
-  USER
-  AI
-}
-
 enum DocumentStatus {
+  UPLOADING
+  QUEUED
   PROCESSING
   READY
   FAILED
 }
 
+enum MessageRole {
+  USER
+  ASSISTANT
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  TRIALING
+  PAST_DUE
+  UNPAID
+  PAUSED
+  CANCELED
+  INCOMPLETE
+  INCOMPLETE_EXPIRED
+}
+
 model User {
-  id            String         @id @default(uuid())
-  firstName     String
-  lastName      String
-  email         String         @unique
-  password      String
-  role          UserRole           @default(USER)
-  isVerified    Boolean        @default(false)
-  createdAt     DateTime       @default(now())
-  updatedAt     DateTime       @updatedAt
+  id               String   @id @default(uuid())
+  firstName        String
+  lastName         String
+  email            String   @unique
+  password         String
+  role             UserRole @default(USER)
+  isVerified       Boolean  @default(false)
+  stripeCustomerId String?  @unique
+  credits          Int      @default(10000)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
   refreshTokens RefreshToken[]
   otps          Otp[]
   collections   Collection[]
+  subscription  Subscription?
 
+  @@index([createdAt, id])
   @@map("users")
 }
 
@@ -51,90 +75,153 @@ model RefreshToken {
   token     String   @unique
   expiresAt DateTime
   createdAt DateTime @default(now())
-  userId    String
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
   @@map("refresh_tokens")
 }
 
 model Otp {
   id        String   @id @default(uuid())
   code      String
-  type      OtpType
+  purpose   Purpose
   expiresAt DateTime
   createdAt DateTime @default(now())
-  userId    String
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
-  @@unique([userId, type, code])
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, purpose])
   @@map("otps")
 }
 
 model Collection {
-  id        String     @id @default(uuid())
+  id        String   @id @default(uuid())
   name      String
-  createdAt DateTime   @default(now())
-  updatedAt DateTime   @updatedAt
-  userId    String
-  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
   documents Document[]
 
   @@unique([userId, name])
+  @@index([userId, createdAt, id])
   @@map("collections")
 }
 
 model Document {
-  id            String         @id @default(uuid())
-  title         String
-  url           String
-  mimeType          String
-  size          Int
-  status        DocumentStatus @default(PROCESSING)
-  createdAt     DateTime       @default(now())
-  updatedAt     DateTime       @updatedAt
+  id         String         @id @default(uuid())
+  name       String
+  storageKey String         @unique
+  mimeType   String
+  pageCount  Int?
+  size       Int
+  status     DocumentStatus @default(UPLOADING)
+  failure    Json?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
   collectionId  String
   collection    Collection     @relation(fields: [collectionId], references: [id], onDelete: Cascade)
-  conversations Conversation[]
+  sections      Section[]
   chunks        Chunk[]
+  conversations Conversation[]
 
-  @@unique([collectionId, title])
+  @@unique([collectionId, name])
+  @@index([createdAt, id])
+  @@index([collectionId, createdAt, id])
   @@map("documents")
 }
 
-model Chunk {
-  id         String                      @id @default(uuid())
-  content    String
-  language   String                      @default("english")
-  page       Int?
-  index      Int
-  embedding  Unsupported("vector(1536)")
-  createdAt  DateTime                    @default(now())
+model Section {
+  id    String @id @default(uuid())
+  title String
+  dest  Int
+
+  parentId String?
+  parent   Section? @relation("SectionTree", fields: [parentId], references: [id], onDelete: Cascade)
+
+  children Section[] @relation("SectionTree")
+
   documentId String
-  document   Document                    @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  document   Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+  chunks     Chunk[]
 
   @@index([documentId])
+  @@map("sections")
+}
+
+model Chunk {
+  id        String                      @id @default(uuid())
+  content   String
+  page      Int
+  index     Int
+  embedding Unsupported("vector(1536)")
+
+  documentId String
+  document   Document @relation(fields: [documentId], references: [id], onDelete: Cascade)
+
+  sectionId String?
+  section   Section? @relation(fields: [sectionId], references: [id], onDelete: Cascade)
+
+  @@unique([documentId, index])
+  @@index([sectionId])
   @@map("chunks")
 }
 
 model Conversation {
-  id         String    @id @default(uuid())
-  createdAt  DateTime  @default(now())
-  documentId String              
+  id   String @id @default(uuid())
+  name String @default("New Conversation")
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  documentId String
   document   Document  @relation(fields: [documentId], references: [id], onDelete: Cascade)
   messages   Message[]
 
-  @@index([documentId])
+  @@index([documentId, updatedAt, id])
   @@map("conversations")
 }
 
 model Message {
   id             String       @id @default(uuid())
-  text           String
-  sender         MessageSender
+  content        String
+  role           MessageRole
   createdAt      DateTime     @default(now())
   conversationId String
   conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
 
-  @@index([conversationId])
+  @@index([conversationId, createdAt, id])
   @@map("messages")
+}
+
+model Subscription {
+  id                   String             @id @default(uuid())
+  stripeSubscriptionId String?            @unique
+  stripePriceId        String?
+  status               SubscriptionStatus @default(ACTIVE)
+  plan                 Plan               @default(FREE)
+  currentPeriodStart   DateTime?
+  currentPeriodEnd     DateTime?
+  cancelAtPeriodEnd    Boolean            @default(false)
+  createdAt            DateTime           @default(now())
+  updatedAt            DateTime           @updatedAt
+  userId               String             @unique
+  user                 User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([createdAt, id])
+  @@map("subscriptions")
+}
+
+model ProcessedStripeInvoice {
+  invoiceId   String   @id
+  processedAt DateTime @default(now())
+
+  @@map("processed_stripe_invoices")
 }

@@ -1,0 +1,2 @@
+-- AlterTable
+ALTER TABLE "documents" ALTER COLUMN "status" SET DEFAULT 'UPLOADING';
